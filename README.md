@@ -21,7 +21,7 @@ GenomeIngestionService
    │  stores raw file (StorageService → S3)
    ▼
 AsyncAnalysisService
-   │  calls the AI inference engine (PythonApiClientService → FastAPI /predict)
+   │  calls the AI inference engine (MotorGenomicoService → FastAPI /predict)
    ▼
 Report  (internal entity — never exposed via a public endpoint)
    │
@@ -39,93 +39,104 @@ GET /api/v1/dashboard/recent       →  recent samples (unit/gene/confidence lev
 
 ## Tech stack
 
-- **Spring Boot** — REST API
-- **Spring Security** (`SecurityConfig`, `SecurityFilter`) — token-based authentication (`TokenService`, `AuthenticationService`)
-- **Spring Data JPA** — persistence (`LaboratoryRepository`, `ReportRepository`, `SurveillanceAlertRepository`)
+- **Java 21 + Spring Boot** — REST API
+- **Spring Security** (`SecurityConfig`, `SecurityFilter`) — stateless token-based authentication (`TokenService`, `AuthenticationService`)
+- **Spring Data JPA + MySQL 8** — persistence, with every query scoped to the authenticated laboratory (`TenantFilterAspect`)
 - **Flyway** — versioned database migrations
-- **AWS S3** (`S3Config`, `StorageService`) — raw genome file storage
-- **springdoc-openapi** (`OpenApiConfig`) — API documentation
+- **S3-compatible storage** (`AwsS3Config`, `StorageService`) — raw genome file storage (MinIO locally)
+- **springdoc-openapi** (`OpenApiConfig`) — API documentation (Swagger UI)
 - **Async processing** (`AsyncConfig`, `AsyncAnalysisService`) — non-blocking genome analysis pipeline
-- **RestClient** (`RestClientConfig`, `PythonApiClientService`) — HTTP client to the Python inference engine
+- **RestTemplate** (`RestTemplateConfig`, `MotorGenomicoService`) — HTTP client to the Python inference engine
+- **Docker Compose** — MySQL, MinIO, the inference engine and the API in one command
+
+## Getting started
+
+Requirements: Docker and Docker Compose. The AI inference engine is a separate Python service: set `PYTHON_AI_BUILD_CONTEXT` to the folder that contains it.
+
+```bash
+cd project
+cp .env.example .env      # fill in the values (JWT_SECRET needs at least 32 random characters)
+docker compose up --build
+```
+
+| Service | Address |
+|---|---|
+| API | http://localhost:8080 |
+| Swagger UI | http://localhost:8080/bacteria-resistant.html |
+| MinIO console | http://localhost:9001 |
+| MySQL | localhost:3308 |
+
+To run the API outside Docker (with MySQL and MinIO already running), copy `application-local.properties.example` to `application-local.properties`, fill it in, and run `./mvnw spring-boot:run` from `project/`. Secrets always come from environment variables or that local file; neither is committed.
 
 ## Project structure
 
 ```
 com.bacteria_resistant.project
-├── config
-│   ├── AsyncConfig
-│   ├── OpenApiConfig
-│   ├── RestClientConfig
-│   ├── S3Config
-│   ├── SecurityConfig
-│   └── SecurityFilter
-├── controller
-│   ├── AuthController
-│   ├── DashboardController
-│   └── GenomaController
-├── dto
-│   ├── response/
-│   │   ├── AiAnalysisResponse
-│   │   ├── ErrorResponse
-│   │   ├── LoginResponseDTO
-│   │   ├── PredictionResponse
-│   │   └── SurveillanceAlertDTO
-│   ├── AiAnalysisRequest
-│   ├── AuthenticationDTO
-│   ├── ClusterAlertDTO
-│   ├── DashboardStatsDTO
-│   └── RecentSampleDTO
-├── exception
-│   ├── GlobalExceptionHandler
-│   └── InvalidFileException
-├── model
-│   ├── enums
-│   │   └── ReportStatus
-│   ├── Laboratory
-│   ├── Report
-│   └── SurveillanceAlert
-├── repository
-│   ├── LaboratoryRepository
-│   ├── ReportRepository
-│   └── SurveillanceAlertRepository
+├── config          Async, CORS, OpenAPI, RestTemplate, S3, tenant filter aspect
+│   └── security    SecurityConfig, SecurityFilter
+├── controller      Auth, Genoma, Dashboard, Surveillance, Report, HospitalUnit, Settings
+├── dto             request / response / settings DTOs
+├── exception       GlobalExceptionHandler and domain exceptions
+├── mapper          ReportMapper
+├── model           Laboratory, Report, SurveillanceAlert, HospitalUnit, PasswordResetToken
+│   ├── enums       ReportStatus
+│   └── settings    InstitutionSettings, SettingsChangeLog
+├── repository      one Spring Data repository per entity
 ├── service
-│   ├── AsyncAnalysisService
-│   ├── AuthenticationService
-│   ├── DashboardService
-│   ├── GenomeIngestionService
-│   ├── PythonApiClientService
-│   ├── StorageService
-│   ├── SurveillanceAggregationService
-│   └── TokenService
-├── ProjectApplication
-└── resources/db.migration
-    ├── V1__create_table_laboratories.sql
-    ├── V2__create_table_reports.sql
-    ├── V3__add_hospital_and_gene_columns.sql
-    └── V4__tb_surveillance_alerts.sql
+│   ├── auth        authentication, tokens, registration, password reset
+│   ├── genome      GenomeIngestionService, MotorGenomicoService (AI engine client)
+│   └── surveillance SurveillanceAggregationService, SurveillanceOverviewService
+├── util            CnpjUtils
+└── validation      @Cnpj and @StrongPassword validators
 ```
 
 ## Endpoints
 
-All endpoints (except authentication) require a valid token and resolve the calling `Laboratory` via `@AuthenticationPrincipal` — every query is scoped to the authenticated laboratory, enforcing tenant isolation at the repository level.
+All `/api/v1` endpoints require a valid token and resolve the calling `Laboratory` via `@AuthenticationPrincipal` — every query is scoped to the authenticated laboratory, enforcing tenant isolation at the repository level.
 
 | Method | Path | Purpose | Exposure level |
 |---|---|---|---|
+| `POST` | `/auth/register`, `/auth/login` | Create a laboratory account, get a token | Public |
+| `POST` | `/auth/forgot-password`, `/auth/reset-password` | Password reset by email | Public |
 | `POST` | `/api/v1/genomes/analyze` | Upload one or more genome files for a given hospital/unit; triggers async analysis | Write, per-sample input |
 | `GET` | `/api/v1/genomes/surveillance` | Paginated outbreak alerts for a date range | Aggregated only |
+| `GET` | `/api/v1/surveillance/overview` | Weekly resistance curve, alert windows and summary | Aggregated only |
 | `GET` | `/api/v1/dashboard/stats` | Consolidated statistics for the authenticated laboratory | Aggregated only |
 | `GET` | `/api/v1/dashboard/recent` | Recent processed samples (unit, gene, confidence level) | Per-sample — audited to exclude raw ML score / patient identity |
+| `GET` | `/api/v1/dashboard/beds` | Bed map per hospital unit (occupied, resistant, organism, gene, confidence level) | Per-bed — no patient identity |
+| `GET` | `/api/v1/reports/pending` | Samples waiting for clinical feedback | Per-sample |
+| `PUT` | `/api/v1/reports/{id}/feedback` | Record whether the lab confirmed the sample as resistant | Write |
+| `GET` `POST` `PUT` `DELETE` | `/api/v1/units`, `/api/v1/units/{id}` | Manage hospital units | Configuration |
+| `GET` `PUT` | `/api/v1/settings` | Alert settings for the institution (with change log) | Configuration |
 
 ## Database migrations (Flyway)
 
-- `V1` — `laboratories` table (tenant accounts)
-- `V2` — `reports` table (internal, per-sample raw analysis results)
-- `V3` — adds hospital/gene-related columns to `reports`
-- `V4` — `tb_surveillance_alerts` table (aggregated, client-facing)
+| Version | Change |
+|---|---|
+| `V1` | `tb_laboratories` (tenant accounts) |
+| `V2` | `tb_reports` (internal, per-sample raw analysis results) |
+| `V3` | hospital and gene columns on `tb_reports` |
+| `V4` | `tb_surveillance_alerts` (aggregated, client-facing) |
+| `V5` | renames the ampicillin column to a generic `resistance_signal` |
+| `V6` | laboratory name |
+| `V7` | phenotype confirmation columns (clinical feedback) |
+| `V8` | confidence level on reports |
+| `V9` | email and password reset token |
+| `V10` | `tb_institution_settings` (alert configuration per institution) |
+| `V11` | `tb_settings_change_log` (audit of settings changes) |
+| `V12` | organism on reports |
+| `V13` | `tb_hospital_units` |
 
 ## Current aggregation logic
 
-`SurveillanceAggregationService` currently aggregates over a fixed 7-day rolling window per laboratory + hospital unit, and triggers an alert with a simple fixed threshold: at least 3 samples in the window **and** resistance prevalence ≥ 50%.
+`SurveillanceAggregationService` aggregates results per laboratory + hospital unit over a rolling window, and triggers an alert when both conditions hold: enough high-confidence samples **and** a resistance prevalence above a threshold. Each institution can tune the rule in `/api/v1/settings`; the defaults are:
+
+| Setting | Default |
+|---|---|
+| Window | 7 days |
+| Minimum high-confidence samples | 3 |
+| Minimum confidence for a sample to count | 85% |
+| Prevalence threshold | 50% |
 
 This is a deliberately simple first rule. A more robust version — comparing current prevalence against each unit's historical baseline, or a proper statistical test (similar to SaTScan's approach) — is a planned improvement, not yet implemented. See [Roadmap](#status--roadmap).
 
@@ -141,7 +152,7 @@ This is a design principle, not a legal guarantee — any commercial use should 
 
 ## Related components
 
-- **AI inference engine** — Python/FastAPI service (`bacresist-inference`) that performs known-gene detection (AMRFinderPlus) and the ML pattern signal (XGBoost), called internally via `PythonApiClientService`. (Separate repository.)
+- **AI inference engine** — Python/FastAPI service (`bacresist-inference`) that performs known-gene detection (AMRFinderPlus) and the ML pattern signal (XGBoost), called internally via `MotorGenomicoService`. (Separate repository, not public yet.)
 
 ## Status / Roadmap
 
@@ -158,7 +169,7 @@ Active development / academic project (undergraduate thesis in progress). Not pr
 
 ## License
 
-*(Add your chosen license here — e.g. MIT, Apache 2.0.)*
+[MIT](LICENSE)
 
 ## Author
 

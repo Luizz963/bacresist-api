@@ -38,6 +38,10 @@ public class SecurityConfig {
 
                         .requestMatchers(HttpMethod.POST, "/auth/register").permitAll()
                         .requestMatchers(HttpMethod.POST, "/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/auth/forgot-password", "/auth/reset-password").permitAll()
+
+                        // Swagger UI and the OpenAPI spec
+                        .requestMatchers("/bacteria-resistant.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
 
 
                         .anyRequest().authenticated()
