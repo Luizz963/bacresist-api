@@ -51,7 +51,7 @@ services:
       - bacresist-network
 
   python-ai:
-    build: ${PYTHON_AI_BUILD_CONTEXT}
+    build: ${PYTHON_AI_BUILD_CONTEXT:-https://github.com/Luizz963/bacresist-inference.git#main}
     environment:
       - BACRESIST_INTERNAL_KEY=${BACRESIST_INTERNAL_KEY}
       - S3_ENDPOINT=${S3_ENDPOINT}

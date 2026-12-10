@@ -1,4 +1,4 @@
-# BacResist_IA — Surveillance API
+# bacresist-api — BacResist_IA Surveillance API
 
 Java/Spring Boot back-end responsible for genome ingestion, multi-tenant data isolation, orchestration of the AI inference engine, and aggregated outbreak-surveillance alerting for hospital clients.
 
@@ -51,10 +51,11 @@ GET /api/v1/dashboard/recent       →  recent samples (unit/gene/confidence lev
 
 ## Getting started
 
-Requirements: Docker and Docker Compose. The AI inference engine is a separate Python service: set `PYTHON_AI_BUILD_CONTEXT` to the folder that contains it.
+Requirements: Docker and Docker Compose. The AI inference engine is built automatically from its GitHub repository, [bacresist-inference](https://github.com/Luizz963/bacresist-inference). To use a local copy instead, set `PYTHON_AI_BUILD_CONTEXT` in `.env` to its folder.
 
 ```bash
-cd project
+git clone https://github.com/Luizz963/bacresist-api.git
+cd bacresist-api/project
 cp .env.example .env      # fill in the values (JWT_SECRET needs at least 32 random characters)
 docker compose up --build
 ```
@@ -82,28 +83,29 @@ com.bacteria_resistant.project
 │   ├── enums       ReportStatus
 │   └── settings    InstitutionSettings, SettingsChangeLog
 ├── repository      one Spring Data repository per entity
-├── service
-│   ├── auth        authentication, tokens, registration, password reset
-│   ├── genome      GenomeIngestionService, MotorGenomicoService (AI engine client)
-│   └── surveillance SurveillanceAggregationService, SurveillanceOverviewService
+├── service         EmailService, RegistrationService, SettingsService, StorageService
+│   ├── auth        AuthenticationService, PasswordResetService, TokenService
+│   ├── genome      GenomeIngestionService, AsyncAnalysisService, MotorGenomicoService (AI engine client)
+│   └── surveillance SurveillanceAggregationService, SurveillanceOverviewService,
+│                   DashboardService, FeedbackService, HospitalUnitService
 ├── util            CnpjUtils
 └── validation      @Cnpj and @StrongPassword validators
 ```
 
 ## Endpoints
 
-All `/api/v1` endpoints require a valid token and resolve the calling `Laboratory` via `@AuthenticationPrincipal` — every query is scoped to the authenticated laboratory, enforcing tenant isolation at the repository level.
+All `/api/v1` endpoints require a valid token and resolve the calling `Laboratory` via `@AuthenticationPrincipal`. Tenant isolation has two layers: repository methods take the laboratory as a parameter, and `TenantFilterAspect` turns on a Hibernate filter on every controller call. That filter is declared on `Report` and `SurveillanceAlert`, the two entities that hold sample data.
 
 | Method | Path | Purpose | Exposure level |
 |---|---|---|---|
 | `POST` | `/auth/register`, `/auth/login` | Create a laboratory account, get a token | Public |
-| `POST` | `/auth/forgot-password`, `/auth/reset-password` | Password reset by email | Public |
+| `POST` | `/auth/forgot-password`, `/auth/reset-password` | Password reset by email. Without SMTP configured, the reset link is printed to the server log instead | Public |
 | `POST` | `/api/v1/genomes/analyze` | Upload one or more genome files for a given hospital/unit; triggers async analysis | Write, per-sample input |
 | `GET` | `/api/v1/genomes/surveillance` | Paginated outbreak alerts for a date range | Aggregated only |
 | `GET` | `/api/v1/surveillance/overview` | Weekly resistance curve, alert windows and summary | Aggregated only |
 | `GET` | `/api/v1/dashboard/stats` | Consolidated statistics for the authenticated laboratory | Aggregated only |
-| `GET` | `/api/v1/dashboard/recent` | Recent processed samples (unit, gene, confidence level) | Per-sample — audited to exclude raw ML score / patient identity |
-| `GET` | `/api/v1/dashboard/beds` | Bed map per hospital unit (occupied, resistant, organism, gene, confidence level) | Per-bed — no patient identity |
+| `GET` | `/api/v1/dashboard/recent` | Recent processed samples: date, unit, gene, confidence level, resistant flag, status | Per-sample — no raw ML score, no patient identity |
+| `GET` | `/api/v1/dashboard/beds` | Latest sample per hospital unit in the last 7 days. A unit named "Leito N" is shown as bed N | Per-unit — no patient identity |
 | `GET` | `/api/v1/reports/pending` | Samples waiting for clinical feedback | Per-sample |
 | `PUT` | `/api/v1/reports/{id}/feedback` | Record whether the lab confirmed the sample as resistant | Write |
 | `GET` `POST` `PUT` `DELETE` | `/api/v1/units`, `/api/v1/units/{id}` | Manage hospital units | Configuration |
@@ -129,14 +131,22 @@ All `/api/v1` endpoints require a valid token and resolve the calling `Laborator
 
 ## Current aggregation logic
 
-`SurveillanceAggregationService` aggregates results per laboratory + hospital unit over a rolling window, and triggers an alert when both conditions hold: enough high-confidence samples **and** a resistance prevalence above a threshold. Each institution can tune the rule in `/api/v1/settings`; the defaults are:
+After each sample is analyzed, `SurveillanceAggregationService` recomputes the alert for that laboratory + hospital unit over a rolling window:
+
+1. **High-confidence resistant samples:** samples in the window where the AI engine's `mlSignal` is 1 **and** its ML probability is at least the minimum confidence.
+2. **Prevalence:** high-confidence resistant samples ÷ all samples of the unit in the window.
+3. **Alert** when both hold: count ≥ minimum samples **and** prevalence ≥ threshold.
+
+Each institution can tune the rule in `/api/v1/settings`; the defaults are:
 
 | Setting | Default |
 |---|---|
 | Window | 7 days |
-| Minimum high-confidence samples | 3 |
-| Minimum confidence for a sample to count | 85% |
+| Minimum high-confidence resistant samples | 3 |
+| Minimum ML probability for a sample to count | 85% |
 | Prevalence threshold | 50% |
+
+Today the rule uses **only the ML probability**. The known-gene detection (AMRFinderPlus) and the three-tier confidence level (`ALTA`/`INVESTIGAR`/`BAIXA`) are stored and shown on the dashboard, but they don't trigger alerts. In the companion research, an explicit mechanism rule (carbapenemase, or ESBL/AmpC plus an altered porin) beat the ML model for *K. pneumoniae*, so bringing gene detection into the alert rule is the first item on the roadmap.
 
 This is a deliberately simple first rule. A more robust version — comparing current prevalence against each unit's historical baseline, or a proper statistical test (similar to SaTScan's approach) — is a planned improvement, not yet implemented. See [Roadmap](#status--roadmap).
 
@@ -152,7 +162,7 @@ This is a design principle, not a legal guarantee — any commercial use should 
 
 ## Related components
 
-- **AI inference engine** — Python/FastAPI service (`bacresist-inference`) that performs known-gene detection (AMRFinderPlus) and the ML pattern signal (XGBoost), called internally via `MotorGenomicoService`. (Separate repository, not public yet.)
+- **AI inference engine** — Python/FastAPI service (`bacresist-inference`) that performs known-gene detection (AMRFinderPlus) and the ML pattern signal (XGBoost), called internally via `MotorGenomicoService`. Repository: [Luizz963/bacresist-inference](https://github.com/Luizz963/bacresist-inference).
 
 ## Status / Roadmap
 
@@ -162,9 +172,11 @@ Active development / academic project (undergraduate thesis in progress). Not pr
 - [x] Async genome ingestion and analysis pipeline
 - [x] Internal vs. aggregated data separation (`Report` vs. `SurveillanceAlert`)
 - [x] Paginated surveillance alert endpoint
-- [ ] Audit `RecentSampleDTO` fields to confirm no raw ML probability or patient-identifying data is exposed
+- [x] `RecentSampleDTO` exposes no raw ML probability or patient-identifying data
+- [ ] Use gene detection and the three-tier confidence level (`ALTA`/`INVESTIGAR`/`BAIXA`) in the alert rule, not only the ML probability
 - [ ] Replace fixed-threshold alert rule with historical-baseline or statistical-test-based detection
-- [ ] Reconcile `Report`'s resistance flag with the AI engine's three-tier confidence level (`ALTA`/`INVESTIGAR`/`BAIXA`)
+- [ ] Real bed registry (today the bed view is derived from hospital unit names)
+- [ ] Automated tests beyond the Spring context-load test
 - [ ] Validation against real clinical antibiogram data with a partner institution
 
 ## License
