@@ -51,7 +51,7 @@ GET /api/v1/dashboard/recent       →  recent samples (unit/gene/confidence lev
 
 ## Getting started
 
-Requirements: Docker and Docker Compose. The AI inference engine is a separate Python service: set `PYTHON_AI_BUILD_CONTEXT` to the folder that contains it.
+Requirements: Docker and Docker Compose. The AI inference engine is built automatically from its GitHub repository, [bacresist-inference](https://github.com/Luizz963/bacresist-inference). To use a local copy instead, set `PYTHON_AI_BUILD_CONTEXT` in `.env` to its folder.
 
 ```bash
 cd project
@@ -152,7 +152,7 @@ This is a design principle, not a legal guarantee — any commercial use should 
 
 ## Related components
 
-- **AI inference engine** — Python/FastAPI service (`bacresist-inference`) that performs known-gene detection (AMRFinderPlus) and the ML pattern signal (XGBoost), called internally via `MotorGenomicoService`. (Separate repository, not public yet.)
+- **AI inference engine** — Python/FastAPI service (`bacresist-inference`) that performs known-gene detection (AMRFinderPlus) and the ML pattern signal (XGBoost), called internally via `MotorGenomicoService`. Repository: [Luizz963/bacresist-inference](https://github.com/Luizz963/bacresist-inference).
 
 ## Status / Roadmap
 
